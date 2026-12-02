@@ -1,0 +1,73 @@
+name: OpenLogi Dialpad - Windows portable test
+
+# Manual-only, unsigned test build of the Dialpad feature pull request.
+# It cannot update, install, or touch the OpenLogi already on your PC.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-portable:
+    name: Build Windows x64 portable ZIP
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      CARGO_INCREMENTAL: '0'
+      # Match OpenLogi's release build: statically link the MSVC runtime.
+      RUSTFLAGS: -C target-feature=+crt-static
+      # Less demanding than the upstream fat-LTO release profile on a standard runner.
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '8'
+    steps:
+      - name: Check out the Dialpad pull request source
+        uses: actions/checkout@v4
+        with:
+          repository: AprilNEA/OpenLogi
+          ref: refs/pull/2529/head
+          persist-credentials: false
+
+      - name: Record exact source revision
+        shell: pwsh
+        run: git rev-parse HEAD
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Rust build dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build the four Windows executables
+        shell: pwsh
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc `
+            -p openlogi-desktop -p openlogi-overlay -p openlogi-agent -p openlogi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Package portable ZIP (no installer)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $src = 'target/x86_64-pc-windows-msvc/release'
+          New-Item -ItemType Directory -Force -Path 'stage/bin','dist' | Out-Null
+          Copy-Item "$src/openlogi-desktop.exe" 'stage/OpenLogi.exe'
+          Copy-Item "$src/openlogi-agent.exe" 'stage/openlogi-agent.exe'
+          Copy-Item "$src/openlogi-overlay.exe" 'stage/openlogi-overlay.exe'
+          Copy-Item "$src/openlogi.exe" 'stage/bin/openlogi.exe'
+          if ((Get-ChildItem 'stage' -Recurse -File).Count -ne 4) {
+            throw 'Portable package must contain exactly four executables.'
+          }
+          Copy-Item 'packaging/windows/openlogi-installation.json' 'stage/openlogi-installation.json'
+          $revision = (git rev-parse --short=10 HEAD).Trim()
+          Compress-Archive -Path 'stage/*' -DestinationPath "dist/OpenLogi-Dialpad-$revision-win-x64-UNSIGNED.zip"
+
+      - name: Upload portable test build
+        uses: actions/upload-artifact@v4
+        with:
+          name: OpenLogi-Dialpad-Windows-x64-UNSIGNED
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 7
